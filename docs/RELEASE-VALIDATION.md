@@ -5,6 +5,15 @@
 发布包使用 `npm pack --pack-destination releases` 生成。打包范围由 `package.json` 的 `files` 白名单控制，发布前应检查生成的 `.tgz` 内容，确认没有 `node_modules`、浏览器 Profile、日志、会话数据、密钥和 `work/` 临时文件。
 
 
+## 0.3.3
+
+发布日期：2026-11-26（Asia/Shanghai）。
+
+- 修复 `new-chat-not-ready：无法打开空白网页会话`：发送失败会在输入框留下草稿，网页会把该草稿跨重载与新建会话恢复，`waitBlank` 因输入框非空而永远判定新会话未就绪，快捷键 / 新聊天按钮 / 打开站点根三条路径全部超时。现在 `waitBlank` 在页面无回复但输入框有残留草稿时先清空再继续等待；重置会话失败时把最初失败阶段并入错误信息（firstFailure / resetReason），真实原因不再被 new-chat-not-ready 掩盖。
+- 单元测试确定性复现该错误并验证修复：输入框残留草稿且快捷键失效时，修复前在 `session.js` 抛出与线上一致的 `new-chat-not-ready`，修复后正常开新会话并发送；测试夹具补上真实驱动具备的 composerBlank 检查。`npm test` 291 项通过、1 项 Windows 专用跳过。
+- 发布包 `local-dsh-webbridge-0.3.3.tgz` 与 0.3.2 文件清单一致（117 个文件），已确认不含 `node_modules`、Chrome Profile、日志、密钥与 `work/` 临时数据，包内 `src/session.js` 含修复。
+- 验证边界：本机 WebBridge 的 ChatGPT 登录已过期，未做真实网页端到端回归；如升级后仍复现，按报错信息中新增的 firstFailure 与 `~/.dsh/webbridge/activity.log` 的 send.retry 记录定位最初失败的网页步骤。
+
 ## 0.2.2
 
 发布包使用项目现有 npm 打包方式生成：

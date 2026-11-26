@@ -49,6 +49,7 @@ function fixture({ initialUrl = 'https://chatgpt.com/c/previous', customNewChatB
       throw new Error('sidebar control is hidden')
     },
     async fillLong(_selector, text) { filled.push(text); pendingText = text; pluginSelected = false },
+    async composerBlank(_selector) { return !pendingText.trim() },
     async attachTextFile(name, content) { attachment = { name, content }; return { ok: true } },
     async press(key) {
       keys.push(key)
@@ -140,6 +141,44 @@ test('ChatGPT can start a conversation with a calibrated new-chat button', async
   const url = session.conversations.get('chatgpt:custom-button')?.url
   assert.ok(url)
   assert.notEqual(url, previous)
+})
+
+test('a leftover draft from a failed send no longer blocks the next new chat', async () => {
+  const { session, driver, submitted, filled, opened, logs } = fixture({ customNewChatButton: true })
+  // A previous round filled its prompt, then the send failed; the site kept
+  // the draft in the composer and restores it across reloads and new chats.
+  await driver.fillLong(SITE_PRESETS.chatgpt.adapter.inputSelector, 'LEFTOVER_DRAFT')
+  const result = await session.ask('SECOND_MESSAGE', { sessionKey: 'draft-left', timeoutMs: 2000 })
+  assert.equal(result.reply, 'SECOND_MESSAGE')
+  assert.equal(submitted.length, 1)
+  assert.equal(submitted[0].text, 'SECOND_MESSAGE')
+  assert.deepEqual(filled, ['LEFTOVER_DRAFT', '', 'SECOND_MESSAGE'])
+  assert.deepEqual(opened, [])
+  assert.ok(logs.some(message => message.includes('new-chat')))
+})
+
+test('a new-chat failure during send recovery reports the original send failure', async () => {
+  const { session, driver } = fixture()
+  const shortcut = process.platform === 'darwin' ? 'Meta+Shift+KeyO' : 'Control+Shift+KeyO'
+  const press = driver.press.bind(driver)
+  let shortcuts = 0
+  driver.press = async (key, options) => {
+    if (key === shortcut && ++shortcuts > 1) return // later the shortcut no longer opens a new chat
+    return press(key, options)
+  }
+  const click = driver.click.bind(driver)
+  let clicks = 0
+  driver.click = async (selector, options) => {
+    if (selector === SITE_PRESETS.chatgpt.adapter.sendSelector && ++clicks < 3) throw timeout('locator.click: element is not enabled')
+    return click(selector, options)
+  }
+  await assert.rejects(
+    session.ask('RECOVER_BROKEN', { sessionKey: 'broken-reset', timeoutMs: 100 }),
+    error => error.code === 'new-chat-not-ready'
+      && error.message.includes('send:TimeoutError')
+      && error.details.firstFailure === 'send:TimeoutError'
+      && error.details.resetReason === 'send-recovery',
+  )
 })
 
 test('unkeyed ChatSession calls preserve the current ChatGPT conversation', async () => {

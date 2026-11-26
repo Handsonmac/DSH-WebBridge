@@ -248,6 +248,7 @@ export class ChatSession {
     let prepared
     let contextAttachmentSkipped = false
     let conversationReset = false
+    let firstFailure = ''
     const delivery = sent => ({
       submittedText: text,
       contextAttachmentDelivered: prepared?.contextAttachmentDelivered === true,
@@ -258,7 +259,17 @@ export class ChatSession {
       uploadLease: prepared?.lease,
     })
     const resetConversation = async reason => {
-      await this.startNewChat(site, options)
+      try {
+        await this.startNewChat(site, options)
+      } catch (error) {
+        // The new-chat failure masks whatever transient step (plugin menu,
+        // send button) actually broke this round; keep that cause in the
+        // surfaced error so a remote report still points at the real problem.
+        if (error instanceof BridgeError && firstFailure) {
+          throw new BridgeError(error.code, `${error.message}此前网页操作失败：${firstFailure}。`, { ...(error.details || {}), resetReason: reason, firstFailure })
+        }
+        throw error
+      }
       conversationReset = true
       const reset = await options.onConversationReset?.({ reason })
       if (typeof reset?.text === 'string') text = reset.text
@@ -353,6 +364,7 @@ export class ChatSession {
       } catch (error) {
         checkAborted(options.signal)
         if (!transientBrowserError(error)) throw error
+        firstFailure ||= `${phase}:${error.code || error.name}`
         if (attempt === 3) {
           const code = error.code || (phase === 'fill' ? 'composer-not-ready' : phase === 'send' ? 'send-not-ready' : 'page-not-ready')
           throw new BridgeError(code, `已尝试恢复并发送 3 次，${phase === 'fill' ? '输入框仍不可用' : phase === 'send' ? '消息仍未发出' : '网页仍未就绪'}。请检查原网页会话后重试。`, { attempts: attempt, phase, cause: error.code || error.name })
@@ -673,6 +685,12 @@ export class ChatSession {
    * Wait until the page shows an empty chat (no reply nodes). The client-side
    * route swaps the URL first and the message list later, so this is the only
    * reliable "a new chat is really ready" signal.
+   *
+   * A failed send leaves its draft in the composer, and the site restores that
+   * draft across reloads and new chats, which would otherwise keep this wait
+   * failing forever (every later request then dies with new-chat-not-ready).
+   * The draft is never needed — submit refills the composer before every send —
+   * so a stale draft on an otherwise blank page is cleared here.
    */
   async waitBlank(site, options = {}) {
     const adapter = this.adapter(site)
@@ -680,7 +698,10 @@ export class ChatSession {
     while (Date.now() < deadline) {
       try {
         const state = await readReplyState(this.driver, adapter, options.signal)
-        if (state.count === 0 && (!this.driver.composerBlank || await this.driver.composerBlank(adapter.inputSelector, { signal: options.signal }))) return true
+        if (state.count === 0) {
+          if (!this.driver.composerBlank || await this.driver.composerBlank(adapter.inputSelector, { signal: options.signal })) return true
+          await this.driver.fillLong(adapter.inputSelector, '', { signal: options.signal, timeoutMs: Math.min(5000, this.settings.commandTimeoutMs || 5000) }).catch(() => {})
+        }
       } catch {}
       await new Promise((resolve) => setTimeout(resolve, 400))
     }
@@ -701,7 +722,7 @@ export class ChatSession {
         // The URL changes before the message list is swapped. Give the blank
         // chat a moment to render so the reply baseline is taken on the new
         // page (a stale baseline makes the reply look like it never arrived).
-        const empty = await this.waitBlank(site, { signal: options.signal, timeoutMs: 12000 })
+        const empty = await this.waitBlank(site, { signal: options.signal, timeoutMs: Math.min(12000, Number(options.timeoutMs) || 12000) })
         const blank = Boolean(st?.url) && !String(st.url).includes('/c/')
         this.log(`[webbridge] new-chat shortcut ${preset.newChatShortcut} -> ${st?.url || 'unknown'} blank=${blank} empty=${empty}`)
         if (!blank || !empty) throw new BridgeError('new-chat-not-ready', '网页新会话尚未清空，请检查浏览器。')
